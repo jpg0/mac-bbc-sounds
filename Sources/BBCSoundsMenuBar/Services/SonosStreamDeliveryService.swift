@@ -79,6 +79,9 @@ struct SonosStreamDeliveryService: Sendable {
         preferredPort: UInt16? = defaultPort
     ) throws -> LocalProxyServer {
         if let existing = existingServer, existing.isRunning, existing.bindAddress == .any {
+            if let lanIP = getLANIP() {
+                existing.advertisedHost = lanIP
+            }
             return existing
         }
 

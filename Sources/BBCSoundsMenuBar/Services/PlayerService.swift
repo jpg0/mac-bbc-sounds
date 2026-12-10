@@ -12,6 +12,14 @@ class PlayerService: ObservableObject {
                 trackUpdateTask?.cancel()
                 trackUpdateTask = nil
             }
+            updateIsActivelyPlaying()
+        }
+    }
+    @Published private(set) var isActivelyPlaying = false
+    @Published private(set) var timeControlStatus: AVPlayer.TimeControlStatus = .paused {
+        didSet {
+            guard oldValue != timeControlStatus else { return }
+            updateIsActivelyPlaying()
         }
     }
     @Published var volume: Float {
@@ -25,6 +33,7 @@ class PlayerService: ObservableObject {
         didSet {
             guard oldValue != outputTarget else { return }
             handleOutputTargetChanged(from: oldValue, to: outputTarget)
+            updateIsActivelyPlaying()
         }
     }
     @Published public private(set) var sonosController: SonosController? = nil
@@ -36,7 +45,12 @@ class PlayerService: ObservableObject {
     var sonosControllerFactory: ((SonosDevice) -> SonosController)?
 
     @Published var currentProgramme: Programme? = nil
-    @Published var isLoading = false
+    @Published var isLoading = false {
+        didSet {
+            guard oldValue != isLoading else { return }
+            updateIsActivelyPlaying()
+        }
+    }
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
     @Published var playerError: String? = nil
@@ -44,13 +58,21 @@ class PlayerService: ObservableObject {
     @Published var currentTracks: [Segment] = []
     @Published var activeTrack: Segment? = nil
     
-    var proxyConfig: ProxyConfiguration?
+    var proxyConfig: ProxyConfiguration? {
+        didSet {
+            if oldValue != proxyConfig {
+                localProxyServer?.stop()
+                localProxyServer = nil
+            }
+        }
+    }
     var bbcSounds: BBCSoundsService?
     var onSessionSaved: (() -> Void)?
 
     private var player: AVPlayer?
     private var statusObserver: AnyCancellable?
     private var durationObserver: AnyCancellable?
+    private var timeControlObserver: AnyCancellable?
     private var localProxyServer: LocalProxyServer?
     private var trackUpdateTask: Task<Void, Never>?
     private var lastSavedTime: Double = 0
@@ -114,6 +136,31 @@ class PlayerService: ObservableObject {
         return try? await makeSonosController(for: device).getVolume()
     }
 
+    private func updateIsActivelyPlaying() {
+        let active: Bool
+        if !isPlaying || isLoading {
+            active = false
+        } else {
+            switch outputTarget {
+            case .thisMac:
+                if player != nil {
+                    active = (timeControlStatus == .playing)
+                } else {
+                    active = true
+                }
+            case .sonos:
+                if let controller = sonosController {
+                    active = (controller.isPlaying && controller.transportState == .playing)
+                } else {
+                    active = true
+                }
+            }
+        }
+        if isActivelyPlaying != active {
+            isActivelyPlaying = active
+        }
+    }
+
     private func logToDebugFile(_ msg: String) {
         print("🔊 [PlayerService] \(msg)")
     }
@@ -123,6 +170,8 @@ class PlayerService: ObservableObject {
         player = nil
         statusObserver = nil
         durationObserver = nil
+        timeControlObserver = nil
+        timeControlStatus = .paused
         currentArtwork = nil
         currentTracks = []
         activeTrack = nil
@@ -146,6 +195,7 @@ class PlayerService: ObservableObject {
             setupLocalPlayer(url: url, programme: programme, seekTo: seekTo, autoPlay: true)
 
         case .sonos(let device):
+            isLoading = true
             let wasPlayingOnThisDevice = (self.isPlaying && self.outputTarget.isSonos && self.sonosController?.device.id == device.id && self.hasSentAudioToCurrentSonosConnection)
             let priorPlayingVolume = self.lastPlayingSonosVolume
             let controller = sonosController ?? makeSonosController(for: device)
@@ -190,6 +240,8 @@ class PlayerService: ObservableObject {
         player = nil
         statusObserver = nil
         durationObserver = nil
+        timeControlObserver = nil
+        timeControlStatus = .paused
         playerError = nil
 
         let item: AVPlayerItem
@@ -211,7 +263,7 @@ class PlayerService: ObservableObject {
                 }
             }
 
-            if let localURL = server.relayURL(for: url) {
+            if let localURL = server.relayURL(for: url, host: "127.0.0.1") {
                 logToDebugFile("🔀 Stream routed via local proxy (\(programme.isLive ? "live" : "on-demand")): \(localURL)")
                 item = AVPlayerItem(url: localURL)
             } else {
@@ -251,6 +303,13 @@ class PlayerService: ObservableObject {
 
         currentProgramme = programme
         isLoading = true
+        timeControlStatus = p.timeControlStatus
+        timeControlObserver = p.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self = self, self.outputTarget.isMac else { return }
+                self.timeControlStatus = status
+            }
         updateNowPlaying()
         startTrackUpdates(for: programme)
 
@@ -465,6 +524,7 @@ class PlayerService: ObservableObject {
         let prevController = sonosController
         sonosController = nil
         sonosCancellables.removeAll()
+        updateIsActivelyPlaying()
         _ = try? await prevController?.pause()
     }
 
@@ -541,6 +601,8 @@ class PlayerService: ObservableObject {
                 player = nil
                 statusObserver = nil
                 durationObserver = nil
+                timeControlObserver = nil
+                timeControlStatus = .paused
             }
 
             let controller = makeSonosController(for: device)
@@ -650,6 +712,15 @@ class PlayerService: ObservableObject {
                         self.startTrackUpdates(for: prog)
                     }
                 }
+                self.updateIsActivelyPlaying()
+            }
+            .store(in: &sonosCancellables)
+
+        controller.$transportState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self = self, self.outputTarget.isSonos else { return }
+                self.updateIsActivelyPlaying()
             }
             .store(in: &sonosCancellables)
 
@@ -829,6 +900,8 @@ class PlayerService: ObservableObject {
 
         durationObserver = nil
         statusObserver = nil
+        timeControlObserver = nil
+        timeControlStatus = .paused
         NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
 
         MPNowPlayingInfoCenter.default().playbackState = .stopped

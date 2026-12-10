@@ -77,7 +77,7 @@ final class SonosStreamDeliveryServiceTests: XCTestCase {
     }
 
     func testPrepareServerReusesExistingLANBoundServer() throws {
-        let service = SonosStreamDeliveryService(getLANIP: { "192.168.1.88" })
+        let service = SonosStreamDeliveryService(getLANIP: { "192.168.1.99" })
 
         let server = LocalProxyServer(proxyConfig: mockProxyConfig, bindAddress: .any, advertisedHost: "192.168.1.88")
         try server.start()
@@ -85,6 +85,7 @@ final class SonosStreamDeliveryServiceTests: XCTestCase {
 
         let prepared = try service.prepareServer(proxyConfig: mockProxyConfig, existingServer: server)
         XCTAssertTrue(prepared === server, "Should reuse existing running LAN-bound server")
+        XCTAssertEqual(prepared.advertisedHost, "192.168.1.99", "Should refresh advertisedHost to current LAN IP")
     }
 
     func testPrepareServerReplacesLoopbackServer() throws {

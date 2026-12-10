@@ -88,7 +88,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
             
-        viewModel.player.$isPlaying
+        viewModel.player.$isActivelyPlaying
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusItemAppearance()
@@ -102,7 +102,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func updateStatusItemAppearance() {
         guard let button = statusItem.button else { return }
         
-        if let marquee = viewModel.marqueeText, viewModel.player.isPlaying {
+        if let marquee = viewModel.marqueeText, viewModel.player.isActivelyPlaying {
             equalizerAnimator.stop(button: button)
             button.image = nil
             button.title = ""
@@ -115,7 +115,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             button.title = ""
             statusItem.length = NSStatusItem.variableLength
             
-            if viewModel.player.isPlaying {
+            if viewModel.player.isActivelyPlaying {
                 equalizerAnimator.start(button: button)
             } else {
                 equalizerAnimator.stop(button: button)

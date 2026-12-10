@@ -160,4 +160,78 @@ final class EqualizerViewTests: XCTestCase {
 
         XCTAssertNil(viewModel.marqueeText, "Marquee text must be cleared immediately when player is paused")
     }
+
+    func testEqualizerIsInactiveWhilePlaybackIsLoading() {
+        let delegate = AppDelegate()
+        delegate.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        guard let button = delegate.statusItem.button else {
+            XCTFail("Failed to acquire NSStatusBarButton")
+            return
+        }
+
+        delegate.marqueeView = MacMarqueeView(frame: NSRect(x: 0, y: 0, width: 80, height: 22))
+        delegate.marqueeView.isHidden = true
+        button.addSubview(delegate.marqueeView)
+
+        // Starting playback: isPlaying is true while isLoading is true
+        delegate.viewModel.player.isLoading = true
+        delegate.viewModel.player.isPlaying = true
+        delegate.updateStatusItemAppearance()
+
+        XCTAssertFalse(delegate.viewModel.player.isActivelyPlaying, "Player must not be actively playing while loading")
+        XCTAssertFalse(delegate.equalizerAnimator.isPlaying, "Equalizer must not be active while playback is starting/loading")
+        XCTAssertEqual(button.image, delegate.equalizerAnimator.defaultImage)
+
+        // Loading finishes and actual playback occurs
+        delegate.viewModel.player.isLoading = false
+        delegate.updateStatusItemAppearance()
+
+        XCTAssertTrue(delegate.viewModel.player.isActivelyPlaying)
+        XCTAssertTrue(delegate.equalizerAnimator.isPlaying, "Equalizer should become active once loading completes and playback is active")
+
+        // Clean up
+        delegate.equalizerAnimator.stop(button: button)
+        NSStatusBar.system.removeStatusItem(delegate.statusItem)
+    }
+
+    func testEqualizerIsInactiveWhenLocalAVPlayerIsWaitingToPlay() {
+        let delegate = AppDelegate()
+        delegate.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        guard let button = delegate.statusItem.button else {
+            XCTFail("Failed to acquire NSStatusBarButton")
+            return
+        }
+
+        delegate.marqueeView = MacMarqueeView(frame: NSRect(x: 0, y: 0, width: 80, height: 22))
+        delegate.marqueeView.isHidden = true
+        button.addSubview(delegate.marqueeView)
+
+        let programme = Programme(
+            id: "bbc_radio_fourfm",
+            index: 0,
+            name: "BBC Radio 4",
+            channel: "BBC Radio 4",
+            duration: nil,
+            description: nil,
+            firstBroadcast: nil,
+            artworkURL: nil,
+            isLive: true
+        )
+        let streamURL = URL(string: "https://example.com/stream.m3u8")!
+
+        delegate.viewModel.player.play(url: streamURL, programme: programme)
+        delegate.updateStatusItemAppearance()
+
+        XCTAssertTrue(delegate.viewModel.player.isPlaying)
+        XCTAssertTrue(delegate.viewModel.player.isLoading)
+        XCTAssertNotEqual(delegate.viewModel.player.timeControlStatus, .playing)
+        XCTAssertFalse(delegate.viewModel.player.isActivelyPlaying, "Player must not report active playback while AVPlayer is not playing")
+        XCTAssertFalse(delegate.equalizerAnimator.isPlaying, "Equalizer must remain inactive while AVPlayer is starting/buffering")
+        XCTAssertEqual(button.image, delegate.equalizerAnimator.defaultImage)
+
+        // Clean up
+        delegate.viewModel.player.resetPlaybackState(keepProgramme: false)
+        delegate.equalizerAnimator.stop(button: button)
+        NSStatusBar.system.removeStatusItem(delegate.statusItem)
+    }
 }

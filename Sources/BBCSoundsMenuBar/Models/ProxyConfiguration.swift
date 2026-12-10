@@ -1,6 +1,6 @@
 import Foundation
 
-struct ProxyConfiguration {
+struct ProxyConfiguration: Equatable {
     let host: String
     let port: Int
     let user: String
