@@ -301,11 +301,6 @@ class AppViewModel: ObservableObject {
             let (url, resolvedPID) = try await bbcSounds.resolveStream(pid: programme.id, knownVPID: knownVPID)
             updatedProgramme.resolvedPID = resolvedPID
             
-            // Fetch metadata to get the duration if not already present
-            if let fullProg = try? await bbcSounds.getProgramme(pid: resolvedPID) {
-                updatedProgramme.durationInSeconds = fullProg.durationInSeconds
-            }
-            
             // Auto-resume from history if available and not finished
             let resumeTime: Double? = {
                 guard let history = playbackHistory[resolvedPID], history.time > 15 else { return nil }
@@ -321,6 +316,22 @@ class AppViewModel: ObservableObject {
             player.play(url: url, programme: updatedProgramme, seekTo: resumeTime)
             if let resume = resumeTime {
                 print("🔄 Auto-resuming \(programme.name) from \(Int(resume))s")
+            }
+
+            // Fetch metadata in the background if duration wasn't already present
+            if updatedProgramme.durationInSeconds <= 0 && !updatedProgramme.isLive {
+                let playerRef = self.player
+                let soundsRef = self.bbcSounds
+                Task { @MainActor in
+                    if let fullProg = try? await soundsRef.getProgramme(pid: resolvedPID),
+                       fullProg.durationInSeconds > 0,
+                       playerRef.currentProgramme?.resolvedPID == resolvedPID {
+                        playerRef.currentProgramme?.durationInSeconds = fullProg.durationInSeconds
+                        if playerRef.duration <= 0 {
+                            playerRef.duration = Double(fullProg.durationInSeconds)
+                        }
+                    }
+                }
             }
         } catch {
             if case BBCSoundsError.programmeExpiredOrNotFound = error {

@@ -47,6 +47,17 @@ final class LocalProxyServer {
     private let queue = DispatchQueue(label: "com.trillica.LocalProxyServer", qos: .userInitiated)
     private let cache = MediaCacheManager.shared
 
+    private struct CachedPlaylist {
+        let text: String
+        let statusCode: Int
+        let headers: [String: String]
+        let expiresAt: Date
+    }
+
+    private let playlistCacheLock = NSLock()
+    private var playlistCache: [URL: CachedPlaylist] = [:]
+    private let vodPlaylistTTL: TimeInterval = 60
+
     // MARK: - Init
 
     init(
@@ -234,6 +245,9 @@ final class LocalProxyServer {
         listener?.cancel()
         listener = nil
         port = 0
+        playlistCacheLock.lock()
+        playlistCache.removeAll()
+        playlistCacheLock.unlock()
         print("🔴 [LocalProxyServer] Stopped")
     }
 
@@ -304,9 +318,20 @@ final class LocalProxyServer {
 
         print("⬇️ [LocalProxyServer] \(method) → \(target.absoluteString)")
 
-        // Serve from cache for segments (not playlists — they are time-sensitive)
-        let isSegment = !target.pathExtension.contains("m3u8") && !target.absoluteString.contains(".m3u8")
-        if isSegment, let cached = cache.getCachedData(for: target) {
+        let isPlaylist = target.pathExtension == "m3u8" || target.absoluteString.contains(".m3u8")
+
+        // Serve from cache for segments or short-TTL VOD/master playlists
+        if isPlaylist, let cached = cachedPlaylist(for: target) {
+            print("📦 [LocalProxyServer] Playlist cache hit: \(target.lastPathComponent)")
+            let rewritten = rewritePlaylist(cached.text, masterURL: target, requestHost: requestHost)
+            let body = Data(rewritten.utf8)
+            var headers = cached.headers
+            headers["Content-Length"] = "\(body.count)"
+            send(conn: conn, code: cached.statusCode, headers: headers, body: body)
+            return
+        }
+
+        if !isPlaylist, let cached = cache.getCachedData(for: target) {
             print("📦 [LocalProxyServer] Cache hit: \(target.lastPathComponent)")
             send(conn: conn, code: 200, headers: ["Content-Length": "\(cached.count)",
                                                    "Content-Type": "video/MP2T"], body: cached)
@@ -327,18 +352,6 @@ final class LocalProxyServer {
                 return
             }
 
-            var body = responseData
-
-            // Rewrite m3u8 playlists so segment URLs route back through this server
-            if target.pathExtension == "m3u8" || target.absoluteString.contains(".m3u8"),
-               let text = String(data: responseData, encoding: .utf8) {
-                body = self.rewritePlaylist(text, masterURL: target, requestHost: requestHost).data(using: .utf8) ?? responseData
-            } else {
-                // Cache segments after a successful fetch
-                self.cache.cacheData(responseData, for: target)
-                print("💾 [LocalProxyServer] Cached: \(target.lastPathComponent) (\(responseData.count) bytes)")
-            }
-
             // Strip hop-by-hop headers and set correct content-length
             var headers: [String: String] = [:]
             for (k, v) in http.allHeaderFields {
@@ -347,11 +360,56 @@ final class LocalProxyServer {
                 if lower == "transfer-encoding" || lower == "content-encoding" || lower == "content-length" { continue }
                 headers[key] = val
             }
+
+            var body = responseData
+
+            // Rewrite m3u8 playlists so segment URLs route back through this server
+            if isPlaylist, let text = String(data: responseData, encoding: .utf8) {
+                if http.statusCode == 200 && self.isCacheablePlaylist(text) {
+                    self.storeCachedPlaylist(text: text, statusCode: http.statusCode, headers: headers, for: target)
+                }
+                body = self.rewritePlaylist(text, masterURL: target, requestHost: requestHost).data(using: .utf8) ?? responseData
+            } else if !isPlaylist {
+                // Cache segments after a successful fetch
+                self.cache.cacheData(responseData, for: target)
+                print("💾 [LocalProxyServer] Cached: \(target.lastPathComponent) (\(responseData.count) bytes)")
+            }
+
             headers["Content-Length"] = "\(body.count)"
 
             self.send(conn: conn, code: http.statusCode, headers: headers, body: body)
         }
         task.resume()
+    }
+
+    // MARK: - Playlist Caching
+
+    private func isCacheablePlaylist(_ text: String) -> Bool {
+        text.contains("#EXT-X-ENDLIST")
+            || text.contains("#EXT-X-PLAYLIST-TYPE:VOD")
+            || text.contains("#EXT-X-STREAM-INF")
+    }
+
+    private func cachedPlaylist(for url: URL) -> CachedPlaylist? {
+        playlistCacheLock.lock()
+        defer { playlistCacheLock.unlock() }
+        guard let entry = playlistCache[url] else { return nil }
+        if entry.expiresAt <= Date() {
+            playlistCache.removeValue(forKey: url)
+            return nil
+        }
+        return entry
+    }
+
+    private func storeCachedPlaylist(text: String, statusCode: Int, headers: [String: String], for url: URL) {
+        playlistCacheLock.lock()
+        playlistCache[url] = CachedPlaylist(
+            text: text,
+            statusCode: statusCode,
+            headers: headers,
+            expiresAt: Date().addingTimeInterval(vodPlaylistTTL)
+        )
+        playlistCacheLock.unlock()
     }
 
     // MARK: - Playlist Rewriting
